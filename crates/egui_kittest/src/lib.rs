@@ -15,6 +15,7 @@ mod app_kind;
 mod config;
 mod node;
 mod renderer;
+mod sleep;
 #[cfg(feature = "wgpu")]
 mod texture_to_image;
 #[cfg(feature = "wgpu")]
@@ -39,6 +40,16 @@ use egui::{
 use kittest::Queryable;
 
 use crate::app_kind::AppKind;
+
+/// Outcome of a single iteration of the harness run loop.
+enum RunLoopStep {
+    /// The ui has settled (no more immediate repaints / pending images). Stop the loop.
+    Done,
+    /// The maximum number of steps was exceeded. Stop the loop with an error.
+    ExceededMaxSteps,
+    /// Keep running. `wait_for_images` is true if we're only continuing because images are pending.
+    Continue { wait_for_images: bool },
+}
 
 #[derive(Debug, Clone)]
 pub struct ExceededMaxStepsError {
@@ -338,28 +349,67 @@ impl<'a, State> Harness<'a, State> {
         }
     }
 
+    /// Run a single iteration of the run loop.
+    ///
+    /// Steps the harness once and decides how the loop should proceed. This is shared between the
+    /// blocking ([`Self::_try_run`]) and async ([`Self::_try_run_async`]) run loops so they can't
+    /// drift apart; the only difference between the two is how they sleep.
+    fn _try_run_step(&mut self, steps: &mut u64) -> RunLoopStep {
+        *steps += 1;
+        self.step();
+
+        let wait_for_images = self.wait_for_pending_images && self.ctx.has_pending_images();
+
+        // We only care about immediate repaints
+        if self.root_viewport_output().repaint_delay != Duration::ZERO && !wait_for_images {
+            return RunLoopStep::Done;
+        }
+        if *steps > self.max_steps {
+            return RunLoopStep::ExceededMaxSteps;
+        }
+        RunLoopStep::Continue { wait_for_images }
+    }
+
     fn _try_run(&mut self, sleep: bool) -> Result<u64, ExceededMaxStepsError> {
         let mut steps = 0;
         loop {
-            steps += 1;
-            self.step();
-
-            let wait_for_images = self.wait_for_pending_images && self.ctx.has_pending_images();
-
-            // We only care about immediate repaints
-            if self.root_viewport_output().repaint_delay != Duration::ZERO && !wait_for_images {
-                break;
-            } else if sleep || wait_for_images {
-                std::thread::sleep(Duration::from_secs_f32(self.step_dt));
-            }
-            if steps > self.max_steps {
-                return Err(ExceededMaxStepsError {
-                    max_steps: self.max_steps,
-                    repaint_causes: self.ctx.repaint_causes(),
-                });
+            match self._try_run_step(&mut steps) {
+                RunLoopStep::Done => return Ok(steps),
+                RunLoopStep::ExceededMaxSteps => {
+                    return Err(ExceededMaxStepsError {
+                        max_steps: self.max_steps,
+                        repaint_causes: self.ctx.repaint_causes(),
+                    });
+                }
+                RunLoopStep::Continue { wait_for_images } => {
+                    if sleep || wait_for_images {
+                        std::thread::sleep(Duration::from_secs_f32(self.step_dt));
+                    }
+                }
             }
         }
-        Ok(steps)
+    }
+
+    /// Async sibling of [`Self::_try_run`]. Identical logic, but yields to the executor between
+    /// frames instead of blocking the thread. This is what makes the harness usable in a browser.
+    async fn _try_run_async(&mut self, sleep: bool) -> Result<u64, ExceededMaxStepsError> {
+        let mut steps = 0;
+        loop {
+            match self._try_run_step(&mut steps) {
+                RunLoopStep::Done => return Ok(steps),
+                RunLoopStep::ExceededMaxSteps => {
+                    return Err(ExceededMaxStepsError {
+                        max_steps: self.max_steps,
+                        repaint_causes: self.ctx.repaint_causes(),
+                    });
+                }
+                RunLoopStep::Continue { wait_for_images } => {
+                    if sleep || wait_for_images {
+                        crate::sleep::sleep(self.step_dt).await;
+                    }
+                }
+            }
+        }
     }
 
     /// Run until
@@ -420,6 +470,57 @@ impl<'a, State> Harness<'a, State> {
     /// - [`Harness::try_run`].
     pub fn try_run_realtime(&mut self) -> Result<u64, ExceededMaxStepsError> {
         self._try_run(true)
+    }
+
+    /// Async sibling of [`Harness::run`].
+    ///
+    /// Use this instead of [`Harness::run`] on wasm32 / in browser tests, where blocking the
+    /// thread would freeze the event loop (preventing timers and image loads from ever resolving).
+    /// Stepping the ui itself is synchronous, so for uis that settle immediately this never
+    /// actually awaits.
+    ///
+    /// # Panics
+    /// Panics if the number of steps exceeds the maximum number of steps set
+    /// in [`HarnessBuilder::with_max_steps`].
+    ///
+    /// See also:
+    /// - [`Harness::run`].
+    /// - [`Harness::try_run_async`].
+    pub async fn run_async(&mut self) -> u64 {
+        match self.try_run_async().await {
+            Ok(steps) => steps,
+            Err(err) => {
+                panic!("{err}");
+            }
+        }
+    }
+
+    /// Async sibling of [`Harness::try_run`].
+    ///
+    /// See [`Harness::run_async`] for why an async variant exists.
+    ///
+    /// # Errors
+    /// Returns an error if the maximum number of steps is exceeded.
+    pub async fn try_run_async(&mut self) -> Result<u64, ExceededMaxStepsError> {
+        self._try_run_async(false).await
+    }
+
+    /// Async sibling of [`Harness::run_ok`].
+    ///
+    /// See [`Harness::run_async`] for why an async variant exists.
+    pub async fn run_ok_async(&mut self) -> Option<u64> {
+        self.try_run_async().await.ok()
+    }
+
+    /// Async sibling of [`Harness::try_run_realtime`].
+    ///
+    /// See [`Harness::run_async`] for why an async variant exists. Unlike the blocking version,
+    /// this yields to the executor between frames, so it's safe to call in a browser.
+    ///
+    /// # Errors
+    /// Returns an error if the maximum number of steps is exceeded.
+    pub async fn try_run_realtime_async(&mut self) -> Result<u64, ExceededMaxStepsError> {
+        self._try_run_async(true).await
     }
 
     /// Run a number of steps.
