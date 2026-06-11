@@ -2,15 +2,20 @@
 //!
 //! These tests also paint the harness output onto a real `<canvas>` (via wgpu — WebGPU when the
 //! browser supports it, WebGL otherwise) so you can *watch* the egui app while the test drives it.
-//! Run them in an interactive browser with:
+//!
+//! Run them in a visible Chrome, automatically (needs `chromedriver` on `PATH`):
 //! ```sh
-//! CHROMEDRIVER="$(which chromedriver)" NO_HEADLESS=1 KITTEST_WASM_DELAY_MS=1500 \
+//! KITTEST_WASM_DELAY_MS=1500 cargo xtask test-web
+//! ```
+//! `KITTEST_WASM_DELAY_MS` pauses each test so the canvases stay on screen long enough to watch;
+//! drop it for a quick run. Extra args are forwarded to `cargo test` (e.g. `cargo xtask test-web
+//! checkbox` to filter).
+//!
+//! For a plain headless pass/fail run, use the stock runner instead:
+//! ```sh
 //! CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
 //! cargo test -p egui_kittest --target wasm32-unknown-unknown --test wasm
 //! ```
-//! then open the printed `http://127.0.0.1:8000` URL. The egui canvases render above the test log.
-//!
-//! For a plain (headless) pass/fail run, drop `NO_HEADLESS` / `KITTEST_WASM_DELAY_MS`.
 #![cfg(target_arch = "wasm32")]
 
 use std::cell::RefCell;

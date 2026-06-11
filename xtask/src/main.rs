@@ -4,6 +4,7 @@
 #![allow(clippy::exit)]
 
 mod deny;
+mod test_web;
 pub(crate) mod utils;
 
 type DynError = Box<dyn std::error::Error>;
@@ -22,6 +23,7 @@ fn try_main() -> Result<(), DynError> {
     match args.as_slice() {
         &[] | &["-h"] | &["--help"] => print_help(),
         &["deny", ..] => deny::deny(&args[1..])?,
+        &["test-web", ..] => test_web::test_web(&args[1..])?,
         c => Err(format!("Invalid arguments {c:?}"))?,
     }
     Ok(())
@@ -33,6 +35,7 @@ fn print_help() {
 
     Subcommands
     deny: Run cargo-deny for all targets
+    test-web: Run the egui_kittest browser tests in a visible Chrome (needs chromedriver). Extra args are forwarded to `cargo test`.
 
     Options
     -h, --help: print help and exit

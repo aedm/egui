@@ -1,20 +1,25 @@
-//! Runs the egui_kittest browser tests in a VISIBLE Chrome window, automatically.
+//! A `cargo test` runner that runs the egui_kittest browser tests in a VISIBLE Chrome, automatically.
 //!
 //! `wasm-bindgen-test-runner` only offers headless+automatic or headful+manual. This tool wires up
-//! the missing combination without patching wasm-bindgen. It does the whole orchestration itself:
-//!   1. start chromedriver (on a free port)
-//!   2. start the interactive (`NO_HEADLESS`) `wasm-bindgen-test` server (builds + serves the suite
-//!      on an OS-picked free port)
-//!   3. drive a real (visible) Chrome window via WebDriver: navigate to the page, wait for the
+//! the missing combination without patching wasm-bindgen, by acting as cargo's test runner: cargo
+//! invokes it as `<runner> <test.wasm> [test-args…]`, and it
+//!   1. starts chromedriver (on a free port)
+//!   2. runs `wasm-bindgen-test-runner` on that wasm in interactive mode (`NO_HEADLESS`), serving the
+//!      suite on an OS-picked free port
+//!   3. drives a real (visible) Chrome window via WebDriver: navigate to the page, wait for the
 //!      harness result, print the summary, exit 0 (passed) / 1 (failed or timeout)
 //!
 //! All child processes are killed on exit (including the early-error and Ctrl-C paths).
 //!
-//! Requires: `chromedriver` on `PATH` (or `$CHROMEDRIVER`), the `wasm32-unknown-unknown` target.
+//! Requires: `chromedriver` on `PATH` (or `$CHROMEDRIVER`), `wasm-bindgen-test-runner` on `PATH`
+//! (or `$WASM_BINDGEN_TEST_RUNNER`), the `wasm32-unknown-unknown` target.
 //!
-//! Usage: `cargo run --manifest-path tools/headful_wasm_driver/Cargo.toml`
-//! Env overrides: `CHROMEDRIVER`, `REPO_ROOT`, `KITTEST_PACKAGE` (default `egui_kittest`),
-//! `KITTEST_TEST` (default `wasm`).
+//! Wire it into cargo by pointing the wasm runner at the built binary, e.g.:
+//!   cargo build --manifest-path tools/headful_wasm_driver/Cargo.toml
+//!   CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=tools/headful_wasm_driver/target/debug/headful_wasm_driver \
+//!     cargo test -p egui_kittest --target wasm32-unknown-unknown --test wasm
+//! or set it in `.cargo/config.toml` under `[target.wasm32-unknown-unknown] runner = …`.
+//! Env override: `CHROMEDRIVER`.
 
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -28,13 +33,22 @@ use serde_json::json;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    if let Err(err) = run().await {
+    // cargo passes the test binary path followed by any test args (filters, --nocapture, …).
+    let runner_args: Vec<String> = std::env::args().skip(1).collect();
+    if runner_args.is_empty() {
+        eprintln!(
+            "❌ headful_wasm_driver is a cargo test runner; invoke it via \
+             CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER (see the module docs)."
+        );
+        std::process::exit(2);
+    }
+    if let Err(err) = run(&runner_args).await {
         eprintln!("❌ headful wasm test driver failed: {err}");
         std::process::exit(1);
     }
 }
 
-async fn run() -> Result<(), Box<dyn std::error::Error>> {
+async fn run(runner_args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let chromedriver_bin = std::env::var("CHROMEDRIVER").ok().unwrap_or_else(|| {
         which("chromedriver").unwrap_or_else(|| "chromedriver".to_owned())
     });
@@ -44,15 +58,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-
-    let repo_root = std::env::var("REPO_ROOT").map(PathBuf::from).unwrap_or_else(|_| {
-        // tools/headful_wasm_driver -> repo root
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-    });
-    let package = std::env::var("KITTEST_PACKAGE").unwrap_or_else(|_| "egui_kittest".to_owned());
-    let test = std::env::var("KITTEST_TEST").unwrap_or_else(|_| "wasm".to_owned());
+    let test_runner_bin = std::env::var("WASM_BINDGEN_TEST_RUNNER")
+        .ok()
+        .or_else(|| which("wasm-bindgen-test-runner"))
+        .ok_or("wasm-bindgen-test-runner not found on PATH (set $WASM_BINDGEN_TEST_RUNNER)")?;
 
     // 1. chromedriver on a free port.
     let driver_port = free_port()?;
@@ -66,28 +75,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     wait_for_port(driver_port, Duration::from_secs(10))?;
     let webdriver_url = format!("http://localhost:{driver_port}");
 
-    // 2. interactive wasm test server. Address :0 -> OS picks a free port; we read the real URL
-    //    from its output (pinning a port breaks on rerun: the old socket lingers in TIME_WAIT and
-    //    the server binds without SO_REUSEADDR -> "Address already in use").
-    eprintln!("→ starting interactive wasm test server (building…)");
+    // 2. interactive wasm test server, forwarding cargo's args (the .wasm path + test filters).
+    //    Address :0 -> OS picks a free port; we read the real URL from its output (pinning a port
+    //    breaks on rerun: the old socket lingers in TIME_WAIT and the server binds without
+    //    SO_REUSEADDR -> "Address already in use").
+    eprintln!("→ starting interactive wasm test server…");
     let mut server = ChildGuard::spawn(
-        Command::new("cargo")
-            .current_dir(&repo_root)
-            .args([
-                "test",
-                "-p",
-                &package,
-                "--target",
-                "wasm32-unknown-unknown",
-                "--test",
-                &test,
-            ])
+        Command::new(&test_runner_bin)
+            .args(runner_args)
             .env("NO_HEADLESS", "1")
             .env("WASM_BINDGEN_TEST_ADDRESS", "127.0.0.1:0")
-            .env(
-                "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER",
-                "wasm-bindgen-test-runner",
-            )
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     )?;

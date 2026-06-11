@@ -13,9 +13,17 @@ pub use crate::snapshot::*;
 
 mod app_kind;
 mod config;
+mod multi_target;
 mod node;
 mod renderer;
 mod sleep;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use multi_target::block_on;
+
+/// Attribute to define a test that runs on both native and web. See [`macro@test`] (re-exported
+/// from `egui_kittest_macros`).
+pub use egui_kittest_macros::test;
 #[cfg(feature = "wgpu")]
 mod texture_to_image;
 #[cfg(feature = "wgpu")]

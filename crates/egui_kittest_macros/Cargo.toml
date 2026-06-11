@@ -1,0 +1,24 @@
+[package]
+name = "egui_kittest_macros"
+version.workspace = true
+authors = ["Lucas Meurer <hi@lucasmerlin.me>", "Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"]
+description = "Proc-macros for egui_kittest (the `#[egui_kittest::test]` attribute)"
+edition.workspace = true
+rust-version.workspace = true
+homepage = "https://github.com/emilk/egui"
+license.workspace = true
+repository = "https://github.com/emilk/egui"
+categories = ["gui", "development-tools::testing"]
+keywords = ["gui", "egui", "testing", "macros"]
+include = ["../../LICENSE-APACHE", "../../LICENSE-MIT", "**/*.rs", "Cargo.toml"]
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["full"] }
+
+[lints]
+workspace = true
